@@ -133,6 +133,3 @@ SwitchTerm — полноценная самостоятельная дескт�
   - `python tests/test_backend.py`
   - `python tests/test_new_features.py` (требует `playwright` и установленный Edge)
 
-## Что нельзя выкладывать в репозиторий
-
-Никогда не добавляйте в Git папку `SwitchTerm_data/` (логин, IP-адреса вашей сети, пароли), папку `logs/`, файлы `.ini` и `.exe` (`.exe` публикуйте только через **Releases**). Эти пути уже прописаны в `.gitignore`.
