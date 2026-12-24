@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>SwitchTerm — терминал коммутаторов</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/xterm.min.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" title="SwitchTerm">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="2" y="6" width="20" height="12" rx="2.5" fill="#2b6cb0"/><rect x="2" y="6" width="20" height="12" rx="2.5" stroke="#63b3ed" stroke-width="1.2"/><rect x="5" y="10" width="3" height="2" rx="0.5" fill="#90cdf4"/><rect x="9.5" y="10" width="3" height="2" rx="0.5" fill="#90cdf4"/><rect x="14" y="10" width="3" height="2" rx="0.5" fill="#68d391"/></svg>
+      <span>SwitchTerm</span>
+    </div>
+
+    <div class="cred-group" title="Эти логин и пароль подставляются автоматически при подключении к коммутаторам (если в коммутаторе не заданы свои)">
+      <label class="fld">
+        <span>Логин</span>
+        <input type="text" id="globalLogin" placeholder="username" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="fld pwd-fld">
+        <span>Пароль</span>
+        <input type="password" id="globalPassword" placeholder="••••••••" autocomplete="off">
+        <button type="button" class="eye-btn" id="togglePwdBtn" title="Показать / скрыть пароль">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </label>
+      <label class="chk-label" title="Хранить пароль между запусками в зашифрованном виде (Windows DPAPI). Без галочки пароль хранится только в памяти до закрытия программы.">
+        <input type="checkbox" id="rememberPwd"> Запомнить
+      </label>
+    </div>
+
+    <div class="proto-group">
+      <select id="defaultProtocol" title="Протокол по умолчанию">
+        <option value="telnet">Telnet</option>
+        <option value="ssh">SSH</option>
+      </select>
+    </div>
+
+    <div class="quick-group">
+      <input type="text" id="quickConnectInput" placeholder="Быстрый вход: IP или IP:порт (Enter)" spellcheck="false">
+      <button class="btn btn-primary" id="quickConnectBtn" title="Подключиться к введённому IP">Подключить</button>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn" id="importBtn" title="Импорт списка из CSV, Excel (.xlsx) или резервной копии JSON">Импорт</button>
+      <div class="menu-wrap">
+        <button class="btn" id="exportBtn">Экспорт ▾</button>
+        <div class="dropdown hidden" id="exportMenu">
+          <div data-export="csv">CSV для Excel (;)</div>
+          <div data-export="xlsx">Excel (.xlsx)</div>
+          <div data-export="json">Резервная копия (JSON)</div>
+          <div class="sep"></div>
+          <div data-template="1">Скачать шаблон CSV</div>
+        </div>
+      </div>
+      <button class="btn btn-icon" id="settingsBtn" title="Настройки">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="sidebar" id="sidebar">
+      <div class="search-box">
+        <input type="text" id="treeSearch" placeholder="Поиск по имени, IP, комментарию..." spellcheck="false">
+        <button class="search-clear" id="clearSearchBtn" title="Очистить">×</button>
+      </div>
+      <div class="tree-toolbar">
+        <button class="btn btn-sm" id="addSwitchBtn" title="Добавить коммутатор (попадёт в выбранную группу/квартал)">+ Коммутатор</button>
+        <button class="btn btn-sm" id="addGroupBtn" title="Добавить группу / район / квартал (если слева выбрана группа — создастся подгруппа внутри неё)">+ Группа</button>
+        <div class="spacer"></div>
+        <button class="btn btn-sm btn-icon" id="checkTcpBtn" title="Проверить доступность коммутаторов (показанных в поиске или всех)">⚡</button>
+        <button class="btn btn-sm btn-icon" id="expandAllBtn" title="Развернуть все группы">⊞</button>
+        <button class="btn btn-sm btn-icon" id="collapseAllBtn" title="Свернуть все группы">⊟</button>
+      </div>
+      <div class="tree-hint" id="treeHint">Клик по коммутатору — подключиться</div>
+      <div class="tree-container" id="treeContainer">
+        <div class="tree" id="tree"></div>
+      </div>
+      <div class="sidebar-footer">
+        <span id="statSwitches">0</span>
+        <span class="dot-sep">•</span>
+        <span id="statActive">0 активных</span>
+        <span class="spacer"></span>
+        <button class="link-btn" id="clearExamplesBtn" title="Удалить группы и коммутаторы" hidden>Очистить</button>
+      </div>
+    </aside>
+
+    <div class="splitter" id="sidebarSplitter" title="Потяните для изменения ширины панели"></div>
+
+    <section class="workspace">
+      <div class="tabs-bar" id="tabsBar"></div>
+      <div class="quick-cmd-bar" id="quickCmdBar">
+        <button class="btn btn-xs" id="toggleQcPanelBtn" title="Показать / скрыть панель быстрых команд справа от терминала">⚡ Команды</button>
+        <span class="qc-hint" id="qcActiveHint">Быстрые команды</span>
+        <div class="qc-actions-right">
+          <button class="btn btn-xs" id="selectAllBtn" title="Выделить весь текст в активном терминале (Ctrl+Shift+A)">Выделить всё</button>
+          <button class="btn btn-xs btn-primary" id="copyAllBtn" title="Скопировать весь вывод сессии (с историей) в буфер обмена">Копировать всё</button>
+          <button class="btn btn-xs btn-ghost" id="clearTermBtn" title="Очистить экран терминала">Очистить</button>
+        </div>
+      </div>
+      <div class="term-main-row" id="termMainRow">
+        <div class="term-area" id="termArea">
+          <div class="welcome" id="welcomeScreen">
+            <div class="welcome-card">
+              <h2>SwitchTerm</h2>
+              <p class="welcome-sub">Терминал коммутаторов с единым входом</p>
+              <div class="steps">
+                <div class="step"><div class="step-n">1</div><div>Введите <b>логин и пароль</b> вверху окна — один раз на смену (или включите «Запомнить»).</div></div>
+                <div class="step"><div class="step-n">2</div><div>Слева соберите иерархию групп или <b>импортируйте список</b> из Excel / CSV (колонка «Путь» вида <code>Город/Район/Узел</code>).</div></div>
+                <div class="step"><div class="step-n">3</div><div>Кликните по коммутатору — откроется вкладка и вход выполнится автоматически. Вкладок может быть сколько угодно.</div></div>
+              </div>
+              <div class="welcome-actions">
+                <button class="btn btn-primary" id="welcomeImportBtn">Импорт из CSV / Excel</button>
+                <button class="btn" id="welcomeTemplateBtn">Шаблон CSV</button>
+              </div>
+              <p class="welcome-tips">Советы: <b>Ctrl+C</b> в терминале копирует выделенное (если ничего не выделено — прерывает команду коммутатора, как в Tera Term). <b>Ctrl+V</b> или <b>Правый клик</b> — вставить. <b>Alt+Enter</b> — полный экран. <b>Ctrl+F</b> — поиск, <b>Enter</b> в поиске — сразу подключиться к первому найденному.</p>
+            </div>
+          </div>
+        </div>
+        <div class="qc-splitter" id="qcSplitter" title="Потяните, чтобы изменить ширину панели команд"></div>
+        <aside class="qc-sidebar" id="qcSidebar">
+          <div class="qc-sb-head">
+            <span class="qc-sb-title">⚡ Быстрые команды</span>
+            <button class="btn btn-xs btn-ghost" id="editQcBtn" title="Настроить быстрые команды для каждого вендора">✎</button>
+          </div>
+          <select id="qcVendorSelect" title="Набор быстрых команд: Авто — по вендору активного коммутатора (или выберите вручную)"></select>
+          <div class="qc-buttons" id="qcButtons"></div>
+          <div class="qc-sb-foot">Клик — отправить в активную вкладку</div>
+        </aside>
+      </div>
+      <div class="statusbar">
+        <span class="st-dot" id="stDot"></span>
+        <span id="stStatus">Готово</span>
+        <span class="st-target" id="stTarget"></span>
+        <div class="spacer"></div>
+        <label class="st-item" title="Клавиша Backspace в активной сессии: DEL (\x7f) — Cisco/Huawei/SNR, BS (\x08) — D-Link">Backspace:
+          <select id="stBackspace">
+            <option value="del">DEL</option>
+            <option value="bs">BS</option>
+          </select>
+        </label>
+        <label class="st-item" title="Кодировка вывода (для русскоязычных устройств иногда нужна CP1251 или CP866)">Кодировка:
+          <select id="stEncoding">
+            <option value="utf-8">UTF-8</option>
+            <option value="cp1251">CP1251</option>
+            <option value="cp866">CP866</option>
+          </select>
+        </label>
+        <div class="st-item font-ctrl">
+          <button id="fontMinusBtn" title="Уменьшить шрифт">A−</button>
+          <span id="fontSizeLabel">14</span>
+          <button id="fontPlusBtn" title="Увеличить шрифт">A+</button>
+        </div>
+        <button class="link-btn" id="openLogsBtn" title="Открыть папку с логами сессий">Логи</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Модальное окно -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal" id="modalBox" role="dialog"></div>
+  </div>
+
+  <!-- Контекстное меню -->
+  <div class="ctx-menu hidden" id="contextMenu"></div>
+
+  <!-- Уведомления -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <input type="file" id="importFileInput" accept=".csv,.xlsx,.json,.txt" style="display:none">
+
+  <script src="vendor/xterm.min.js"></script>
+  <script src="vendor/addon-fit.min.js"></script>
+  <script src="vendor/addon-unicode11.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

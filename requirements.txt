@@ -1,0 +1,4 @@
+pywebview>=6.0
+# ВАЖНО: paramiko строго 3.4.1 — в новых версиях удалены старые SSH-алгоритмы (sha1, ssh-rsa, CBC) коммутаторов
+paramiko==3.4.1
+openpyxl>=3.1
