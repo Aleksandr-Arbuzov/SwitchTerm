@@ -43,6 +43,11 @@ class BaseSession:
         self._login_sent = False
         self._pass_sent = False
         self._auto_done = False
+        self._login_attempts = 0
+        self._last_login_sent_at = 0.0
+        self._pass_hint_shown = False
+        self._auto_lock = threading.Lock()
+        self._watch_gen = 0
         self._last_rx_time = time.time()
         self.log_file = None
         self.log_lock = threading.Lock()
@@ -89,67 +94,141 @@ class BaseSession:
             text = raw.decode(self.encoding, errors="replace")
         if text:
             self.emit(self.id, text.encode("utf-8"))
-        if self._auto_login_enabled and not self._auto_done:
-            with self._buf_lock:
-                self._buf.extend(text.encode("utf-8", errors="ignore"))
-                if len(self._buf) > 1200:
-                    del self._buf[:600]
+        # Буфер наполняем всегда, чтобы «Повторить автовход» видел промпт, даже если при входе автологин был выключен
+        with self._buf_lock:
+            self._buf.extend(text.encode("utf-8", errors="ignore"))
+            if len(self._buf) > 1200:
+                del self._buf[:600]
 
-    def _maybe_autologin(self):
-        username = self.params.get("username") or ""
-        password = self.params.get("password") or ""
-        now = time.time()
+    def _clean_tail(self):
         with self._buf_lock:
             raw_tail = bytes(self._buf).decode("utf-8", errors="ignore")
         tail = ANSI_STR_RE.sub("", raw_tail)
         while "\x08" in tail:
             tail = re.sub(r".?\x08", "", tail)
-        tail = tail.replace("\x00", "")[-120:].replace("\r", "")
-        if not tail.strip():
-            # Через 20 сек без логина завершаем автовход, не трогая сессию
-            if now - self._last_rx_time > 20 and not self._login_sent and not self._pass_sent:
-                self._auto_done = True
-            return
+        return tail.replace("\x00", "")[-160:].replace("\r", "")
 
-        if not self._login_sent and LOGIN_RE.search(tail) and username:
-            time.sleep(0.25)
-            self._send_str(username + self._nl())
-            self._login_sent = True
-            with self._buf_lock:
-                self._buf.clear()
-            self._last_rx_time = time.time()
-            return
+    def _clear_tail_buf(self):
+        with self._buf_lock:
+            self._buf.clear()
 
-        if not self._pass_sent and PASS_RE.search(tail) and password:
-            time.sleep(0.35)
-            self._send_str(password + self._nl())
-            self._pass_sent = True
-            self._auto_done = True
-            with self._buf_lock:
-                self._buf.clear()
-            self.emit(self.id, b"\r\n\x1b[90m[SwitchTerm: \xd0\xbf\xd0\xb0\xd1\x80\xd0\xbe\xd0\xbb\xd1\x8c \xd0\xbe\xd1\x82\xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2\xd0\xbb\xd0\xb5\xd0\xbd]\x1b[0m\r\n")
-            return
+    def _erase_line(self):
+        # Стираем возможные «обрывки» символов в строке логина перед повтором
+        if self.params.get("protocol") == "telnet":
+            self._send_raw(b"\x7f" * 24)
+        else:
+            self._send_str("\x15")
+        time.sleep(0.05)
 
-        # Если после отправки пароля снова спрашивают пароль — останавливаем автовход (защита от блокировки RADIUS)
-        if self._pass_sent and PASS_RE.search(tail):
-            self._auto_done = True
+    def _notice(self, text):
+        msg = f"\r\n\x1b[90m[SwitchTerm: {text}]\x1b[0m\r\n".encode("utf-8")
+        self.emit(self.id, msg)
+
+    def _maybe_autologin(self):
+        if not self._auto_lock.acquire(blocking=False):
+            return
+        try:
+            username = self.params.get("username") or ""
+            password = self.params.get("password") or ""
+            now = time.time()
+            quiet_for = now - self._last_rx_time
+            tail = self._clean_tail()
+            # 1. Окно контроля после отправки пароля (5 сек): ловим повторный Password: = пароль не подошёл.
+            if self._pass_sent:
+                if not self._pass_hint_shown:
+                    if PASS_RE.search(tail) and quiet_for >= 0.1:
+                        self._pass_hint_shown = True
+                        self._auto_done = True
+                        self._notice("пароль не принят или запрошен повторно — автовход остановлен")
+                    elif now - self._pass_sent_at > 5.0:
+                        self._pass_hint_shown = True
+                        self._auto_done = True
+                return
+
+            tail_ok = tail if tail.strip() else ""
+            if not tail_ok:
+                return
+
+            # Промпт пароля. Пароль отправляем строго один раз — защита от блокировки RADIUS/учётки.
+            if PASS_RE.search(tail):
+                if password and quiet_for >= 0.35:
+                    self._send_str(password + self._nl())
+                    self._pass_sent = True
+                    self._pass_sent_at = time.time()
+                    self._clear_tail_buf()
+                    self._last_rx_time = time.time()
+                    self._notice("пароль отправлен")
+                return
+
+            # 2. Промпт логина. Повторяем только пока НЕ дошли до отправки пароля (макс. 3 попытки).
+            if LOGIN_RE.search(tail) and username and not self._pass_sent:
+                if self._login_attempts == 0:
+                    if quiet_for >= 0.35:
+                        self._send_str(username + self._nl())
+                        self._login_attempts = 1
+                        self._login_sent = True
+                        self._last_login_sent_at = time.time()
+                        self._clear_tail_buf()
+                        self._last_rx_time = time.time()
+                elif self._login_attempts < 3 and (now - self._last_login_sent_at) >= 2.5 and quiet_for >= 0.4:
+                    self._erase_line()
+                    self._send_str(username + self._nl())
+                    self._login_attempts += 1
+                    self._login_sent = True
+                    self._last_login_sent_at = time.time()
+                    self._clear_tail_buf()
+                    self._last_rx_time = time.time()
+                    self._notice("промпт логина остался — отправляю логин повторно")
+        finally:
+            self._auto_lock.release()
+
+    def retry_autologin(self):
+        """Повторно запускает автовход в уже открытой сессии (по кнопке/меню пользователя)."""
+        with self._auto_lock:
+            self._auto_login_enabled = True
+            self._login_sent = False
+            self._pass_sent = False
+            self._auto_done = False
+            self._login_attempts = 0
+            self._pass_hint_shown = False
+            self._last_login_sent_at = 0.0
+            # Оставляем текущий буфер (на нём уже виден login:/Password:), но считаем ввод «тихим»
+            self._last_rx_time = time.time() - 1.0
+            self._trim_buf()
+        self.start_autologin_watcher()
+
+    def _trim_buf(self):
+        with self._buf_lock:
+            if len(self._buf) > 400:
+                del self._buf[:-400]
 
     def start_autologin_watcher(self):
+        self._watch_gen += 1
+        gen = self._watch_gen
+
         def loop():
             start = time.time()
-            while not self.stop_event.is_set() and not self._auto_done:
-                if time.time() - start > 30:
+            while (not self.stop_event.is_set() and not self._auto_done
+                   and gen == self._watch_gen and self._auto_login_enabled):
+                now = time.time()
+                if now - start > 45:
                     self._auto_done = True
                     break
+                if now - max(start, self._last_rx_time) > 30:
+                    # 30 секунд без какого-либо вывода и без отправки пароля — прекращаем ожидание
+                    if not self._pass_sent and now - self._last_rx_time > 30:
+                        self._auto_done = True
+                        break
                 try:
                     self._maybe_autologin()
                 except Exception:
                     pass
-                time.sleep(0.15)
+                time.sleep(0.12)
         threading.Thread(target=loop, daemon=True).start()
 
     def _nl(self):
-        return "\r\n" if self.params.get("protocol") == "telnet" else "\r"
+        # Telnet NVT: CR NUL — одиночный Enter без побочного LF (двойного ввода)
+        return "\r\x00" if self.params.get("protocol") == "telnet" else "\r"
 
     def _send_str(self, s: str):
         self.send_input(s.encode(self.encoding, errors="replace"))
@@ -239,6 +318,7 @@ class TelnetSession(BaseSession):
                             state = "data"
                         elif b == SB:
                             cmd = -1  # ждём опцию подпереговоров
+                            buf.clear()
                             state = "sb"
                         elif b in (DO, DONT, WILL, WONT):
                             cmd = b
@@ -253,12 +333,15 @@ class TelnetSession(BaseSession):
                         if b == IAC:
                             state = "sb_iac"
                         else:
+                            # Первый байт после SB — код опции, в полезную нагрузку он не входит
                             if cmd == -1:
                                 cmd = b
-                            buf.append(b)
+                            else:
+                                buf.append(b)
                     elif state == "sb_iac":
                         if b == SE:
-                            self._subnegotiate(cmd, bytes(buf))
+                            if cmd != -1:
+                                self._subnegotiate(cmd, bytes(buf))
                             buf.clear()
                             cmd = 0
                             state = "data"
@@ -280,7 +363,7 @@ class TelnetSession(BaseSession):
 
     def _negotiate(self, cmd: int, opt: int):
         if cmd == DO:
-            if opt in (TELOPT_SGA, TELOPT_NAWS):
+            if opt in (TELOPT_SGA, TELOPT_NAWS, TELOPT_TTYPE):
                 self._send_raw(bytes([IAC, WILL, opt]))
                 if opt == TELOPT_NAWS:
                     self._send_naws()
@@ -289,7 +372,7 @@ class TelnetSession(BaseSession):
         elif cmd == DONT:
             self._send_raw(bytes([IAC, WONT, opt]))
         elif cmd == WILL:
-            if opt in (TELOPT_ECHO, TELOPT_SGA):
+            if opt in (TELOPT_ECHO, TELOPT_SGA, TELOPT_TTYPE):
                 self._send_raw(bytes([IAC, DO, opt]))
             else:
                 self._send_raw(bytes([IAC, DONT, opt]))
@@ -305,8 +388,9 @@ class TelnetSession(BaseSession):
     def send_input(self, data: bytes):
         # Backspace по режиму устройства (на D-Link нужен \x08)
         data = self._apply_backspace(data)
-        # Telnet: CR -> CRLF (для совместимости с IOS/Huawei/Qtech)
-        data = data.replace(b"\r\n", b"\r").replace(b"\r", b"\r\n")
+        # Telnet NVT: один Enter = CR NUL (\r\x00). Отправка \r\n приводила к тому, что
+        # прошивка считала LF вторым Enter: отправляла пустой пароль и сбрасывала вход.
+        data = re.sub(rb"\r\n|\r|\n", lambda _m: b"\r\x00", data)
         # Экранируем IAC (255)
         data = data.replace(bytes([IAC]), bytes([IAC, IAC]))
         self._send_raw(data)

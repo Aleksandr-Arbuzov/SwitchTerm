@@ -68,6 +68,13 @@ def handle_telnet_client(conn, addr):
                     if st == "data":
                         if b == IAC:
                             st = "iac"
+                        elif b == 0:
+                            # Telnet NVT: NUL после CR (CR NUL) — служебный, игнорируем
+                            pass
+                        elif b in (8, 0x7F):
+                            # Эмуляция линейного редактора: BS/DEL стирает предыдущий символ строки
+                            if clean_queue and clean_queue[-1] not in (10, 13):
+                                clean_queue.pop()
                         else:
                             clean_queue.append(b)
                     elif st == "iac":

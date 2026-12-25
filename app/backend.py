@@ -484,6 +484,24 @@ class Api:
         finally:
             user32.CloseClipboard()
 
+    def retry_autologin(self, sid, creds=None):
+        """Повторяет автоматический вход в уже открытой сессии (например, если застряла на login:)."""
+        sess = self.sessions.get(sid)
+        if not sess:
+            return {"ok": False, "error": "Сессия не найдена"}
+        with self.lock:
+            meta = self.meta.get(sid) or {}
+        if isinstance(creds, dict):
+            if meta.get("use_global_login") and "login" in creds:
+                sess.params["username"] = (creds.get("login") or "").strip()
+            if meta.get("use_global_pwd") and "password" in creds:
+                sess.params["password"] = creds.get("password") or ""
+        try:
+            sess.retry_autologin()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def set_term_background(self, b64):
         """Сохраняет фоновую картинку терминала (JPEG/PNG байты в base64) в папку данных."""
         try:

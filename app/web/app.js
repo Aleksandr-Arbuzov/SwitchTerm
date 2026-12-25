@@ -506,8 +506,8 @@ function hideCtxMenu() { $('contextMenu').classList.add('hidden'); }
 
 function openSwitchContextMenu(x, y, n) {
   showCtxMenu(x, y, [
-    { label: `Подключиться по Telnet (${n.ip})`, action: () => connectToNode(n, 'telnet') },
-    { label: 'Подключиться по SSH', action: () => connectToNode(n, 'ssh') },
+    { label: `Подключиться по Telnet (${n.ip}) — новая вкладка`, action: () => connectToNode(n, 'telnet', true) },
+    { label: 'Подключиться по SSH — новая вкладка', action: () => connectToNode(n, 'ssh', true) },
     'sep',
     { label: n.starred ? '★ Убрать из избранного' : '☆ Добавить в избранное', action: () => toggleStar(n) },
     { label: 'Редактировать', action: () => openSwitchModal(n) },
@@ -722,20 +722,33 @@ async function quickConnect(raw) {
   $('quickConnectInput').value = '';
 }
 
-async function connectToNode(n, overrideProto = null) {
-  const key = n.id + ':' + (overrideProto || n.protocol || '');
+async function connectToNode(n, overrideProto = null, forceNew = false) {
+  const defaultProto = $('defaultProtocol').value || 'telnet';
+  let proto = overrideProto || n.protocol || defaultProto;
+  const key = n.id + ':' + proto;
   const now = Date.now();
   if (now - (state.lastConnectAt[key] || 0) < 350) return;
   state.lastConnectAt[key] = now;
 
+  // Повторный клик по тому же коммутатору открывает уже существующую вкладку, а не плодит дубли
+  if (!forceNew) {
+    for (const [sid, s] of state.sessions) {
+      if (s.meta && s.meta.node_id === n.id && s.meta.protocol === proto) {
+        if (s.state === 'connected' || s.state === 'connecting') {
+          activateTab(sid);
+          toast(`Вкладка для ${n.ip} уже открыта — переключился на неё`, 'info', 1800);
+          return;
+        }
+        doCloseTab(sid); // закрытая/упавшая сессия убирается, ниже откроется чистая
+      }
+    }
+  }
+
   await persistCreds();
-  const defaultProto = $('defaultProtocol').value || 'telnet';
-  let proto = overrideProto || n.protocol || defaultProto;
   let port = n.port || null;
   if (overrideProto && overrideProto !== (n.protocol || defaultProto)) {
     port = overrideProto === 'ssh' ? state.settings.ssh_port : state.settings.telnet_port;
   }
-  if (!n.login && n.password) { /* ок */ }
 
   const res = await apiCall('connect', {
     node_id: n.id,
@@ -961,6 +974,7 @@ function createSessionTab(sid, meta) {
     e.preventDefault();
     showCtxMenu(e.clientX, e.clientY, [
       { label: 'Переподключить (актуальные логин/пароль)', action: () => reconnectTab(sid) },
+      { label: 'Повторить автовход (логин/пароль)', action: () => retryAutologin(sid) },
       { label: 'Выделить всё', action: () => { const s = state.sessions.get(sid); if (s) { s.term.selectAll(); s.term.focus(); } } },
       { label: 'Копировать всё', action: async () => {
         const s = state.sessions.get(sid); if (!s) return;
@@ -1142,11 +1156,22 @@ function pasteTextToSession(sid, text) {
   });
 }
 
+async function retryAutologin(sid) {
+  await persistCreds();
+  const c = currentCreds();
+  const r = await apiCall('retry_autologin', sid, { login: c.login, password: c.password });
+  if (r && r.ok) toast('Повторная отправка логина/пароля…', 'info', 1800);
+  else toast((r && r.error) || 'Не удалось повторить вход', 'error');
+  const s = state.sessions.get(sid);
+  if (s) s.term.focus();
+}
+
 function showTermCtxMenu(x, y, sid) {
   const s = state.sessions.get(sid);
   if (!s) return;
   showCtxMenu(x, y, [
     { label: 'Переподключить', action: () => reconnectTab(sid) },
+    { label: 'Повторить автовход (логин/пароль)', action: () => retryAutologin(sid) },
     { label: 'Вставить из буфера (Ctrl+V)', action: () => pasteFromClipboard(sid) },
     { label: 'Выделить всё', action: () => { s.term.selectAll(); s.term.focus(); } },
     { label: 'Копировать всё', action: async () => {
@@ -1285,6 +1310,17 @@ async function pollLoop() {
       }
       const states = res.states || {};
       let liveChanged = false;
+      // Если сессия исчезла на бэкенде (закрыта извне), не оставляем вкладку «вечно зелёной»
+      const seenMiss = state._missCount || (state._missCount = {});
+      for (const [sid, s] of state.sessions) {
+        if (!Object.prototype.hasOwnProperty.call(states, sid)) {
+          seenMiss[sid] = (seenMiss[sid] || 0) + 1;
+          if (seenMiss[sid] >= 4 && (s.state === 'connected' || s.state === 'connecting')) {
+            updateSessionState(sid, 'closed', 'Сессия закрыта');
+            liveChanged = true;
+          }
+        } else seenMiss[sid] = 0;
+      }
       for (const [sid, [st, detail]] of Object.entries(states)) {
         const s = state.sessions.get(sid);
         if (s && (s.state !== st || s.detail !== detail)) {
